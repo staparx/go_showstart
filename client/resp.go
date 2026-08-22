@@ -1,5 +1,11 @@
 package client
 
+import (
+	"bytes"
+	"encoding/json"
+	"strconv"
+)
+
 type ShowStartCommonResp struct {
 	State   string `json:"state"`
 	Success bool   `json:"success"`
@@ -132,10 +138,15 @@ type ActivityTicket struct {
 	CommonPerformerDocumentType string        `json:"commonPerformerDocumentType"`
 	IsSupportTransform          int           `json:"isSupportTransform"`
 	TicketList                  []*TicketInfo `json:"ticketList"`
-	TicketPriceList             []struct {
-		Price      string        `json:"price"`
-		TicketList []*TicketInfo `json:"ticketList"`
-	} `json:"ticketPriceList"`
+	TicketPriceList             []TicketPrice `json:"ticketPriceList"`
+}
+
+// TicketPrice groups all ticket records which share the same displayed price.
+// A price is not a unique ticket identifier: the platform can expose multiple
+// ticket records under the same price.
+type TicketPrice struct {
+	Price      string        `json:"price"`
+	TicketList []*TicketInfo `json:"ticketList"`
 }
 
 type TicketInfo struct {
@@ -177,13 +188,26 @@ type TicketInfo struct {
 	TransformNum              int           `json:"transformNum"`
 	IsPreAuth                 int           `json:"isPreAuth"`
 	ConfirmPreOrderDetailTips string        `json:"confirmPreOrderDetailTips"`
+	PreBuyStatus              int           `json:"preBuyStatus"`
+	PreBuyType                int           `json:"preBuyType"`
+	PreBuyOrderID             string        `json:"preBuyOrderId"`
+	AlternateLimitNum         int           `json:"alternateLimitNum"`
 	GroupID                   int           `json:"groupId"`
 	IsCommonPerformerList     int           `json:"isCommonPerformerList"`
+}
+
+type ConfirmPriceInfo struct {
+	Price     float64 `json:"price"`
+	OldPrice  float64 `json:"oldprice"`
+	CollPrice float64 `json:"collprice"`
+	DiscPrice float64 `json:"discprice"`
+	OrderNo   string  `json:"orderno"`
 }
 
 type ConfirmResp struct {
 	*ShowStartCommonResp
 	Result struct {
+		PriceInfo   *ConfirmPriceInfo `json:"priceInfo"`
 		OrderInfoVo struct {
 			Title         string `json:"title"`
 			Poster        string `json:"poster"`
@@ -206,6 +230,7 @@ type ConfirmResp struct {
 				EntityPickupInstruction string  `json:"entityPickupInstruction"`
 				PickupAddress           string  `json:"pickupAddress"`
 				RemainTicket            int     `json:"remainTicket"`
+				AlternateServiceFee     float64 `json:"alternateServiceFee"`
 				TransformNum            int     `json:"transformNum"`
 				DyPOIType               int     `json:"dyPOIType"`
 			} `json:"ticketPriceVo"`
@@ -232,18 +257,20 @@ type AdressListResp struct {
 	} `json:"result"`
 }
 
+type ViewerInfo struct {
+	ID                 int    `json:"id"`
+	UserID             int    `json:"userId"`
+	CanBuy             int    `json:"canBuy"`
+	Name               string `json:"name"`
+	DocumentType       int    `json:"documentType"`
+	DocumentTypeStr    string `json:"documentTypeStr"`
+	ShowDocumentNumber string `json:"showDocumentNumber"`
+	IsSelf             int    `json:"isSelf"`
+}
+
 type CpListResp struct {
 	*ShowStartCommonResp
-	Result []struct {
-		ID                 int    `json:"id"`
-		UserID             int    `json:"userId"`
-		CanBuy             int    `json:"canBuy"`
-		Name               string `json:"name"`
-		DocumentType       int    `json:"documentType"`
-		DocumentTypeStr    string `json:"documentTypeStr"`
-		ShowDocumentNumber string `json:"showDocumentNumber"`
-		IsSelf             int    `json:"isSelf"`
-	} `json:"result"`
+	Result []ViewerInfo `json:"result"`
 }
 
 type OrderListResp struct {
@@ -284,12 +311,54 @@ type OrderResp struct {
 	//		Cost float64  `json:"cost"`
 	//	} `json:"redis"`
 	//} `json:"debugMsgInner"`
-	Result struct {
-		OrderJobKey  string  `json:"orderJobKey"`
-		Sleep        float64 `json:"sleep"`
-		CoreOrderKey string  `json:"coreOrderKey"`
-		SleepExipre  float64 `json:"sleepExipre"`
-	} `json:"result"`
+	Result OrderResult `json:"result"`
+}
+
+// OrderResult is deliberately tolerant because the order endpoints have
+// returned an object, a scalar (for example result: 1), and an object with
+// orderSn/orderId in different flows. A scalar response must never be treated
+// as a JSON decoding failure followed by an automatic duplicate submission.
+type OrderResult struct {
+	OrderJobKey  string
+	OrderSn      string
+	OrderID      string
+	Sleep        float64
+	CoreOrderKey string
+	SleepExpire  float64
+	Message      string
+	Raw          json.RawMessage
+}
+
+func (r *OrderResult) UnmarshalJSON(data []byte) error {
+	*r = OrderResult{Raw: append(json.RawMessage(nil), data...)}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+
+	if trimmed[0] != '{' {
+		r.Message = flexibleString(trimmed)
+		return nil
+	}
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return err
+	}
+	r.OrderJobKey = flexibleString(fields["orderJobKey"])
+	r.OrderSn = flexibleString(fields["orderSn"])
+	r.OrderID = flexibleString(fields["orderId"])
+	r.CoreOrderKey = flexibleString(fields["coreOrderKey"])
+	r.Message = flexibleString(fields["message"])
+	if r.Message == "" {
+		r.Message = flexibleString(fields["msg"])
+	}
+	r.Sleep = flexibleFloat(fields["sleep"])
+	r.SleepExpire = flexibleFloat(fields["sleepExipre"])
+	if r.SleepExpire == 0 {
+		r.SleepExpire = flexibleFloat(fields["sleepExpire"])
+	}
+	return nil
 }
 
 type OrderCoreResp struct {
@@ -309,9 +378,33 @@ type GetOrderResultResp struct {
 	//		Cost float64 `json:"cost"`
 	//	} `json:"redis"`
 	//} `json:"debugMsgInner"`
-	Result struct {
-		OrderSn string  `json:"orderSn"`
-		Cost    float64 `json:"cost"`
-		OrderID string  `json:"orderId"`
-	} `json:"result"`
+	Result OrderResult `json:"result"`
+}
+
+func flexibleString(data json.RawMessage) string {
+	if len(data) == 0 || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return ""
+	}
+	var value string
+	if json.Unmarshal(data, &value) == nil {
+		return value
+	}
+	var number json.Number
+	if json.Unmarshal(data, &number) == nil {
+		return number.String()
+	}
+	return string(bytes.TrimSpace(data))
+}
+
+func flexibleFloat(data json.RawMessage) float64 {
+	if len(data) == 0 {
+		return 0
+	}
+	var number float64
+	if json.Unmarshal(data, &number) == nil {
+		return number
+	}
+	value := flexibleString(data)
+	parsed, _ := strconv.ParseFloat(value, 64)
+	return parsed
 }

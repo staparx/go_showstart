@@ -1,0 +1,38 @@
+# 将本文件复制为 config.yaml 后补全登录请求字段；不要把真实 token/cookie 提交到 Git。
+system:
+  mode: "read_only" # 先验证；确认日志和票档正确后再改为 order
+  max_goroutine: 1
+  max_orders: 1
+  max_attempts: 0
+  retry_window_seconds: 120
+  allow_unopened_probe: false
+  # 直接购票返回无库存且接口公开 WAP 候补状态时，自动提交候补订单
+  auto_alternate_on_sold_out: true
+  keep_alive: true
+  min_interval: 400
+  max_interval: 2200
+
+showstart:
+  sign: "从已登录 WAP 请求复制"
+  token: "从已登录 WAP 请求复制"
+  cookie: "从已登录 WAP 请求复制"
+  st_flpv: "从已登录 WAP 请求复制"
+  cusid: "当前账号 cusid"
+  cusname: "nil"
+  cversion: "997"
+  cterminal: "wap"
+  cdeviceinfo: "从已登录 WAP 请求复制"
+
+ticket:
+  # interactive：启动时选择票档，直接回车默认最贵的可用票档；configured：严格使用 list
+  selection_mode: "interactive"
+  activity_id: 308066
+  # 全价票当前页面显示为立即购买；留空时使用接口返回的 ticket.startTime
+  start_time: ""
+  list: []
+  # 如果改成 configured，再填写 session/price/ticket_id/ticket_type
+  people:
+    - "在秀动账号中已实名认证的观演人姓名"
+
+smtp_email:
+  enable: 0

@@ -1,7 +1,20 @@
 system:
-  max_goroutine: 3
-  min_interval: 200
-  max_interval: 500
+  # order: 真实下单；dry_run: 完成确认和参数构造但不调用下单接口；read_only: 只读取活动/票档
+  mode: "read_only"
+  max_goroutine: 1
+  # 安全上限：一个进程最多确认一个订单，避免异常响应造成重复下单
+  max_orders: 1
+  # 单个票档最多调用下单接口次数；建议保持为 1，避免不明确响应导致重复订单
+  max_attempts: 0
+  retry_window_seconds: 120
+  # 仅诊断时使用；正式抢票必须保持 false，避免绕过未开售保护
+  allow_unopened_probe: false
+  # 直接购票返回无库存且接口公开 WAP 候补状态时，自动提交候补订单
+  auto_alternate_on_sold_out: true
+  # 订单流程结束后是否保持进程，按 Ctrl+C 退出；正式运行建议开启
+  keep_alive: true
+  min_interval: 400
+  max_interval: 2200
 
 showstart:
   sign: ""
@@ -15,14 +28,14 @@ showstart:
   cdeviceinfo: ""
 
 ticket:
+  # interactive：启动时选择票档，直接回车默认最贵的可用票档；configured：严格使用 list
+  selection_mode: "interactive"
   activity_id: 123456
   start_time: "2024-07-25 12:00:00.000"
-  list:
-    - session: "2024-08-16 周五 20:00"
-      price: "388"
+  list: []
+  # interactive 模式会从账号观演人接口读取列表并让用户选一位；这里可留作接口失败时的备用
   people:
     - "观演人1"
-    - "观演人2"
 
 smtp_email:
   enable: 0
