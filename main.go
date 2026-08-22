@@ -3,10 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/staparx/go_showstart/config"
 	"github.com/staparx/go_showstart/log"
@@ -15,12 +15,10 @@ import (
 )
 
 func main() {
-	// 用于结束程序
-	defer func() {
-		fmt.Println("Press Enter to exit...")
-		fmt.Scanln()
-	}()
-	ctx := context.Background()
+	signalCtx, stopSignal := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignal()
+	ctx, cancel := context.WithCancel(signalCtx)
+	defer cancel()
 
 	//初始化日志
 	log.InitLogger()
@@ -48,13 +46,28 @@ func main() {
 		return
 	}
 	log.Logger.Info("✅ 系统初始化配置完成！")
+	log.Logger.Info(fmt.Sprintf("⚙️ 运行模式：%s；流程结束后保持进程：%t", cfg.System.Mode, cfg.System.KeepAlive))
 
 	log.Logger.Info("👍开始进入到票务系统抢票流程！！！")
 	validate := NewValidateService(ctx, cfg)
 	buyTicketList, err := validate.ValidateSystem(ctx)
 	if err != nil {
-		log.Logger.Error("❌ 配置信息校验失败！！！程序结束", zap.Error(err))
+		log.Logger.Error("❌ 配置信息校验失败！！！", zap.Error(err))
+		if cfg.System.KeepAlive {
+			holdProcess(signalCtx)
+		}
 		return
+	}
+	if cfg.System.IsReadOnly() {
+		log.Logger.Info("✅ read_only 模式完成：只读取活动、票档和库存字段")
+		if cfg.System.KeepAlive {
+			holdProcess(signalCtx)
+		}
+		return
+	}
+	if cfg.System.MaxOrders > 0 && len(buyTicketList) > cfg.System.MaxOrders {
+		log.Logger.Info(fmt.Sprintf("⚠️ system.max_orders=%d，已限制本次最多处理%d个目标票档", cfg.System.MaxOrders, cfg.System.MaxOrders))
+		buyTicketList = buyTicketList[:cfg.System.MaxOrders]
 	}
 
 	cancelCtx, cancel := context.WithCancel(ctx)
@@ -66,21 +79,34 @@ func main() {
 			ActivityID:   cfg.Ticket.ActivityId,
 			GoodType:     ticket.Ticket.GoodType,
 			TicketID:     ticket.Ticket.TicketID,
+			StartTime:    ticket.Ticket.StartTime,
+			SaleStatus:   ticket.Ticket.SaleStatus,
 		}, cfg)
 		if err != nil {
-			log.Logger.Error("❌ 抢票失败！！！程序结束")
+			log.Logger.Error("❌ 抢票初始化失败！！！", zap.Error(err))
+			if cfg.System.KeepAlive {
+				holdProcess(signalCtx)
+			}
 			return
 		}
 	}
-
-	// 捕获终止信号
-	stopChan := make(chan os.Signal, 1)
-	signal.Notify(stopChan, syscall.SIGINT, syscall.SIGTERM)
+	if cfg.System.IsDryRun() {
+		log.Logger.Info("✅ dry_run 模式完成：未调用下单接口")
+		if cfg.System.KeepAlive {
+			holdProcess(signalCtx)
+		}
+		return
+	}
+	startCredentialMonitor(cancelCtx, cfg, cfg.Ticket.ActivityId)
 
 	select {
 	case order := <-channel:
 		cancel()
-		log.Logger.Info("🎉抢票成功！赶紧去订单页面支付吧！！🎉")
+		if order != nil && order.IsAlternate {
+			log.Logger.Info("🎉候补订单已生成！请立即到订单页面确认并完成支付！！🎉")
+		} else {
+			log.Logger.Info("🎉抢票成功！赶紧去订单页面支付吧！！🎉")
+		}
 		// 下单成功，发送邮件提醒
 		if cfg.SmtpEmail.Enable {
 			subject := vars.GetEmailTitle()
@@ -93,9 +119,12 @@ func main() {
 				log.Logger.Info("下单成功，邮件已发送")
 			}
 		}
+		if cfg.System.KeepAlive {
+			holdProcess(signalCtx)
+		}
 	case Error := <-ErrorChannel:
 		cancel()
-		log.Logger.Error("❌ 抢票失败！！！程序结束")
+		log.Logger.Error("❌ 抢票流程失败！！！", zap.Error(Error))
 		// 下单失败，发送邮件提醒
 		if cfg.SmtpEmail.Enable {
 			subject := "抢票初始化失败，请查看错误，并及时处理重启程序！！！"
@@ -108,9 +137,18 @@ func main() {
 				log.Logger.Info("下单失败，邮件已发送")
 			}
 		}
-	case <-stopChan:
+		if cfg.System.KeepAlive {
+			holdProcess(signalCtx)
+		}
+	case <-signalCtx.Done():
 		log.Logger.Info("⚠️ 接收到关闭信号，程序关闭")
 		cancel()
 		return
 	}
+}
+
+func holdProcess(ctx context.Context) {
+	log.Logger.Info("ℹ️ 当前流程已暂停等待，程序保持运行；按 Ctrl+C 退出")
+	<-ctx.Done()
+	log.Logger.Info("⚠️ 接收到关闭信号，程序关闭")
 }

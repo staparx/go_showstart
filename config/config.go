@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/spf13/viper"
 )
@@ -19,9 +20,24 @@ type Config struct {
 }
 
 type System struct {
-	MaxGoroutine int `mapstructure:"max_goroutine"`
-	MinInterval  int `mapstructure:"min_interval"`
-	MaxInterval  int `mapstructure:"max_interval"`
+	MaxGoroutine           int    `mapstructure:"max_goroutine"`
+	MinInterval            int    `mapstructure:"min_interval"`
+	MaxInterval            int    `mapstructure:"max_interval"`
+	Mode                   string `mapstructure:"mode"`
+	MaxOrders              int    `mapstructure:"max_orders"`
+	MaxAttempts            int    `mapstructure:"max_attempts"`
+	RetryWindowSeconds     int    `mapstructure:"retry_window_seconds"`
+	AllowUnopenedProbe     bool   `mapstructure:"allow_unopened_probe"`
+	AutoAlternateOnSoldOut bool   `mapstructure:"auto_alternate_on_sold_out"`
+	KeepAlive              bool   `mapstructure:"keep_alive"`
+}
+
+func (s *System) IsReadOnly() bool {
+	return s != nil && strings.EqualFold(strings.TrimSpace(s.Mode), "read_only")
+}
+
+func (s *System) IsDryRun() bool {
+	return s != nil && strings.EqualFold(strings.TrimSpace(s.Mode), "dry_run")
 }
 
 type Showstart struct {
@@ -37,15 +53,24 @@ type Showstart struct {
 }
 
 type Ticket struct {
-	ActivityId int          `mapstructure:"activity_id"`
-	StartTime  string       `mapstructure:"start_time"`
-	List       []TicketList `mapstructure:"list"`
-	People     []string     `mapstructure:"people"`
+	ActivityId       int          `mapstructure:"activity_id"`
+	StartTime        string       `mapstructure:"start_time"`
+	SelectionMode    string       `mapstructure:"selection_mode"`
+	List             []TicketList `mapstructure:"list"`
+	People           []string     `mapstructure:"people"`
+	SelectedViewer   string       `mapstructure:"-"`
+	SelectedViewerID int          `mapstructure:"-"`
+}
+
+func (t *Ticket) IsInteractiveSelection() bool {
+	return t != nil && (strings.TrimSpace(t.SelectionMode) == "" || strings.EqualFold(strings.TrimSpace(t.SelectionMode), "interactive"))
 }
 
 type TicketList struct {
-	Session string `mapstructure:"session"`
-	Price   string `mapstructure:"price"`
+	Session    string `mapstructure:"session"`
+	Price      string `mapstructure:"price"`
+	TicketID   string `mapstructure:"ticket_id"`
+	TicketType string `mapstructure:"ticket_type"`
 }
 
 type smtp_email struct {
@@ -79,10 +104,15 @@ func InitCfg() (*Config, error) {
 	viper.SetConfigType("yaml")   // 配置文件类型
 
 	// 首先尝试从可执行文件目录加载配置
-	viper.AddConfigPath(exeDir)
-
-	// 如果在可执行文件目录未找到，则尝试从当前工作目录加载配置
-	viper.AddConfigPath(workDir)
+	configPaths := []string{
+		exeDir,
+		workDir,
+		filepath.Clean(filepath.Join(exeDir, "..")),
+		filepath.Clean(filepath.Join(exeDir, "..", "go_showstart")),
+	}
+	for _, configPath := range configPaths {
+		viper.AddConfigPath(configPath)
+	}
 
 	if err := viper.ReadInConfig(); err != nil {
 		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
@@ -94,6 +124,45 @@ func InitCfg() (*Config, error) {
 
 	if err := viper.Unmarshal(&cfg); err != nil {
 		return nil, errors.New("配置信息映射失败，请检查配置文件格式是否遵循yaml格式")
+	}
+	if cfg == nil {
+		return nil, errors.New("配置信息为空，请检查config.yaml")
+	}
+	if cfg.System == nil {
+		cfg.System = &System{}
+	}
+	if cfg.System.Mode == "" {
+		cfg.System.Mode = "order"
+	}
+	if cfg.System.MaxGoroutine <= 0 {
+		cfg.System.MaxGoroutine = 1
+	}
+	if cfg.System.MaxOrders <= 0 {
+		cfg.System.MaxOrders = 1
+	}
+	if cfg.System.MaxAttempts < 0 {
+		cfg.System.MaxAttempts = 0
+	}
+	if cfg.System.RetryWindowSeconds <= 0 {
+		cfg.System.RetryWindowSeconds = 120
+	}
+	if !viper.IsSet("system.auto_alternate_on_sold_out") {
+		cfg.System.AutoAlternateOnSoldOut = true
+	}
+	if !viper.IsSet("system.keep_alive") {
+		cfg.System.KeepAlive = true
+	}
+	if cfg.System.MinInterval < 0 {
+		cfg.System.MinInterval = 0
+	}
+	if cfg.System.MaxInterval < cfg.System.MinInterval {
+		cfg.System.MaxInterval = cfg.System.MinInterval
+	}
+	if cfg.Ticket != nil && strings.TrimSpace(cfg.Ticket.SelectionMode) == "" {
+		cfg.Ticket.SelectionMode = "interactive"
+	}
+	if cfg.SmtpEmail == nil {
+		cfg.SmtpEmail = &smtp_email{}
 	}
 
 	err = cfg.Validate()
@@ -150,20 +219,30 @@ func SaveCfg(SessionName string, Price string) error {
 }
 
 func (cfg *Config) Validate() error {
+	if cfg.System == nil {
+		return errors.New("未读取到system配置信息")
+	}
+	mode := strings.ToLower(strings.TrimSpace(cfg.System.Mode))
+	if mode != "order" && mode != "dry_run" && mode != "read_only" {
+		return fmt.Errorf("system.mode不支持：%s，可选值为 order、dry_run、read_only", cfg.System.Mode)
+	}
+	if cfg.Showstart == nil {
+		return errors.New("未读取到秀动登录配置信息")
+	}
 	if cfg.Ticket == nil {
 		return errors.New("未读取到票务配置信息")
 	}
 
-	if len(cfg.Ticket.List) == 0 {
+	selectionMode := strings.ToLower(strings.TrimSpace(cfg.Ticket.SelectionMode))
+	if selectionMode == "" {
+		selectionMode = "interactive"
+		cfg.Ticket.SelectionMode = selectionMode
+	}
+	if selectionMode != "interactive" && selectionMode != "configured" {
+		return fmt.Errorf("ticket.selection_mode不支持：%s，可选值为 interactive、configured", cfg.Ticket.SelectionMode)
+	}
+	if selectionMode == "configured" && len(cfg.Ticket.List) == 0 {
 		return errors.New("未读取到要购票的场次以及票价")
-	}
-
-	if len(cfg.Ticket.People) == 0 {
-		return errors.New("未读取到观演人信息")
-	}
-
-	if cfg.SmtpEmail == nil {
-		return errors.New("未读取到邮件配置信息")
 	}
 
 	return nil
