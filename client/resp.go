@@ -289,6 +289,9 @@ type OrderResp struct {
 		Sleep        float64 `json:"sleep"`
 		CoreOrderKey string  `json:"coreOrderKey"`
 		SleepExipre  float64 `json:"sleepExipre"`
+		OrderSn      string  `json:"orderSn"`
+		OrderID      string  `json:"orderId"`
+		Cost         float64 `json:"cost"`
 	} `json:"result"`
 }
 

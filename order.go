@@ -280,6 +280,18 @@ func GoOrder(ctx context.Context, index int, c client.ShowStartIface, orderReq *
 				continue
 			}
 
+			if orderResp.Result.OrderSn != "" || orderResp.Result.OrderID != "" {
+				log.Logger.Info(fmt.Sprintf(logPrefix+"下单成功！订单号：%s", orderResp.Result.OrderSn))
+				orderJobKeyAcquiredLock.Lock()
+				orderJobKeyAcquired = true
+				orderJobKeyAcquiredLock.Unlock()
+				select {
+				case channel <- order:
+				case <-ctx.Done():
+				}
+				return
+			}
+
 			orderJobKey := orderResp.Result.OrderJobKey
 			if orderJobKey == "" {
 				log.Logger.Error(logPrefix + "orderJobKey为空")
